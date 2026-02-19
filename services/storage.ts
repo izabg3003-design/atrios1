@@ -32,9 +32,12 @@ export const removeCompany = async (id: string) => {
   const companies = getStoredCompanies().filter(c => c.id !== id);
   localStorage.setItem(STORAGE_KEY_COMPANIES, JSON.stringify(companies));
   
-  const allBudgets = JSON.parse(localStorage.getItem(STORAGE_KEY_BUDGETS) || '[]');
-  const filteredBudgets = allBudgets.filter((b: Budget) => b.companyId !== id);
-  localStorage.setItem(STORAGE_KEY_BUDGETS, JSON.stringify(filteredBudgets));
+  const allBudgetsStr = localStorage.getItem(STORAGE_KEY_BUDGETS);
+  if (allBudgetsStr) {
+    const allBudgets = JSON.parse(allBudgetsStr);
+    const filteredBudgets = allBudgets.filter((b: Budget) => b.companyId !== id);
+    localStorage.setItem(STORAGE_KEY_BUDGETS, JSON.stringify(filteredBudgets));
+  }
 
   // Remover do Supabase
   await supabase.from('companies').delete().eq('id', id);
@@ -82,11 +85,9 @@ export const getGlobalNotifications = (): GlobalNotification[] => {
 
 export const saveGlobalNotifications = (notifications: GlobalNotification[]) => {
   localStorage.setItem(STORAGE_KEY_NOTIFICATIONS, JSON.stringify(notifications));
-  // Notificações globais geralmente são gerenciadas pelo Master via Supabase
   notifications.forEach(n => syncToCloud('notifications', n));
 };
 
-// Messaging Services
 export const getMessages = (companyId?: string): SupportMessage[] => {
   const data = localStorage.getItem(STORAGE_KEY_MESSAGES);
   const messages: SupportMessage[] = data ? JSON.parse(data) : [];
@@ -101,7 +102,6 @@ export const saveMessage = (message: SupportMessage) => {
   messages.push(message);
   localStorage.setItem(STORAGE_KEY_MESSAGES, JSON.stringify(messages));
   
-  // Sincronizar com Supabase
   syncToCloud('messages', message);
 };
 
@@ -117,14 +117,12 @@ export const markMessagesAsRead = async (companyId: string, role: 'user' | 'mast
   });
   localStorage.setItem(STORAGE_KEY_MESSAGES, JSON.stringify(updated));
 
-  // Atualizar no Supabase
   await supabase.from('messages')
     .update({ read: true })
     .eq('companyId', companyId)
     .neq('senderRole', role);
 };
 
-// Financial Services
 export const getTransactions = (): Transaction[] => {
   const data = localStorage.getItem(STORAGE_KEY_TRANSACTIONS);
   return data ? JSON.parse(data) : [];
@@ -135,7 +133,6 @@ export const saveTransaction = (tx: Transaction) => {
   txs.push(tx);
   localStorage.setItem(STORAGE_KEY_TRANSACTIONS, JSON.stringify(txs));
   
-  // Sincronizar com Supabase
   syncToCloud('transactions', tx);
 };
 
@@ -149,32 +146,41 @@ export const saveCoupon = (coupon: Coupon) => {
   coupons.push(coupon);
   localStorage.setItem(STORAGE_KEY_COUPONS, JSON.stringify(coupons));
   
-  // Sincronizar com Supabase
   syncToCloud('coupons', coupon);
 };
 
 export const removeCoupon = async (id: string) => {
   const coupons = getCoupons().filter(c => c.id !== id);
   localStorage.setItem(STORAGE_KEY_COUPONS, JSON.stringify(coupons));
-  
-  // Remover do Supabase
   await supabase.from('coupons').delete().eq('id', id);
 };
 
-// Função para Hidratar o LocalStorage com dados da nuvem no Login
+/**
+ * Baixa todos os dados da nuvem para o dispositivo local.
+ * Essencial para logins em novos navegadores ou após limpeza de cache.
+ */
 export const hydrateLocalData = async (companyId: string) => {
   try {
-    // Buscar orçamentos
+    // 1. Hidratar Empresa (Configurações e Plano)
+    const { data: companyData } = await supabase.from('companies').select('*').eq('id', companyId).single();
+    if (companyData) {
+      const companies = getStoredCompanies();
+      const idx = companies.findIndex(c => c.id === companyId);
+      if (idx > -1) companies[idx] = companyData;
+      else companies.push(companyData);
+      localStorage.setItem(STORAGE_KEY_COMPANIES, JSON.stringify(companies));
+    }
+
+    // 2. Hidratar Orçamentos
     const { data: budgets } = await supabase.from('budgets').select('*').eq('companyId', companyId);
     if (budgets) {
       const localBudgetsStr = localStorage.getItem(STORAGE_KEY_BUDGETS);
       let localBudgets = localBudgetsStr ? JSON.parse(localBudgetsStr) : [];
-      // Mesclar dados (prioridade para nuvem)
       const filteredLocal = localBudgets.filter((b: Budget) => b.companyId !== companyId);
       localStorage.setItem(STORAGE_KEY_BUDGETS, JSON.stringify([...filteredLocal, ...budgets]));
     }
 
-    // Buscar mensagens
+    // 3. Hidratar Mensagens de Suporte
     const { data: messages } = await supabase.from('messages').select('*').eq('companyId', companyId);
     if (messages) {
       const localMsgsStr = localStorage.getItem(STORAGE_KEY_MESSAGES);
@@ -183,6 +189,6 @@ export const hydrateLocalData = async (companyId: string) => {
       localStorage.setItem(STORAGE_KEY_MESSAGES, JSON.stringify([...filteredLocal, ...messages]));
     }
   } catch (err) {
-    console.error("Erro na hidratação de dados:", err);
+    console.error("Erro crítico na hidratação de dados remotos:", err);
   }
 };

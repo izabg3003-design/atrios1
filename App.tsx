@@ -43,6 +43,7 @@ import {
   saveTransaction,
   hydrateLocalData
 } from './services/storage';
+import { supabase } from './services/supabase';
 import { FREE_PDF_LIMIT } from './constants';
 import { Locale, translations } from './translations';
 import Dashboard from './components/Dashboard';
@@ -363,8 +364,20 @@ const App: React.FC = () => {
       setView('master');
       return;
     }
-    const companies = getStoredCompanies();
-    const company = companies.find(c => c.email === email);
+    
+    // 1. Tentar localizar usuário localmente
+    const localCompanies = getStoredCompanies();
+    let company = localCompanies.find(c => c.email === email && c.password === password);
+    
+    // 2. Se não estiver no local, buscar no Supabase (Permite login em novos dispositivos)
+    if (!company) {
+      const { data, error } = await supabase.from('companies').select('*').eq('email', email).eq('password', password).single();
+      if (data && !error) {
+        company = data as Company;
+        saveCompany(company); // Salva no local storage para sessões futuras
+      }
+    }
+
     if (company) {
       if (company.isBlocked) {
         alert(t.masterAccountBlocked);
@@ -375,7 +388,7 @@ const App: React.FC = () => {
         return;
       }
       
-      // Hidratar dados do Supabase ao logar
+      // Hidratar dados do Supabase ao logar com sucesso
       await hydrateLocalData(company.id);
       
       if (!company.firstLoginAt) {
@@ -394,8 +407,16 @@ const App: React.FC = () => {
     }
   };
 
-  const handleSignup = (e: React.FormEvent) => {
+  const handleSignup = async (e: React.FormEvent) => {
     e.preventDefault();
+    
+    // Verificar se e-mail já existe no Supabase
+    const { data: existing } = await supabase.from('companies').select('id').eq('email', email).single();
+    if (existing) {
+       alert("Este e-mail já está em uso.");
+       return;
+    }
+
     const newCompany: Company = {
       id: Math.random().toString(36).substr(2, 9).toUpperCase(),
       name: companyName,
@@ -412,13 +433,19 @@ const App: React.FC = () => {
 
   const handleVerify = async () => {
     const companies = getStoredCompanies();
-    const company = companies.find(c => c.email === email);
+    let company = companies.find(c => c.email === email);
+    
+    if (!company) {
+       // Buscar se foi criado recentemente no signup mas não está no cache (improvável mas possível)
+       const { data } = await supabase.from('companies').select('*').eq('email', email).single();
+       if (data) company = data as Company;
+    }
+
     if (company) {
       company.verified = true;
       company.firstLoginAt = new Date().toISOString();
       saveCompany(company);
       
-      // Hidratar dados caso o usuário já tenha conta anterior mas limpou cache local
       await hydrateLocalData(company.id);
       
       setCurrentUser(company);
@@ -585,7 +612,7 @@ const App: React.FC = () => {
         </div>
       ) : (view === 'login' || view === 'signup') ? (
         <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6 relative w-full">
-          <div className="bg-white w-full max-md p-12 rounded-[3rem] shadow-2xl border border-slate-100">
+          <div className="bg-white w-full max-w-md p-12 rounded-[3rem] shadow-2xl border border-slate-100">
             <div className="flex items-center gap-3 mb-10 justify-center"><Construction className="text-amber-500" size={40} /><span className="text-4xl font-black tracking-tighter">{t.appName}</span></div>
             <h2 className="text-3xl font-black text-slate-900 mb-8">{view === 'login' ? t.welcomeBack : t.createAccount}</h2>
             <form onSubmit={view === 'login' ? handleLogin : handleSignup} className="space-y-5">
@@ -599,7 +626,7 @@ const App: React.FC = () => {
         </div>
       ) : view === 'verify' ? (
         <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6 w-full text-center">
-          <div className="bg-white w-full max-md p-12 rounded-[3rem] shadow-2xl border border-slate-100">
+          <div className="bg-white w-full max-w-md p-12 rounded-[3rem] shadow-2xl border border-slate-100">
             <div className="w-24 h-24 bg-emerald-50 text-emerald-500 rounded-[2rem] flex items-center justify-center mx-auto mb-8"><Bell size={48} /></div>
             <h2 className="text-3xl font-black mb-4">{t.verifyEmailTitle}</h2>
             <p className="text-slate-500 mb-10">{t.verifyEmailDesc} <b>{email}</b>.</p>
